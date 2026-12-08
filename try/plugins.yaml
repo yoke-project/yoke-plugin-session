@@ -1,0 +1,8 @@
+plugins:
+  - id: com.yoke.session
+    unit: session
+    source: ..
+    tag: null
+    arch: x86_64
+    digest: sha256:9a9fc7f25df98a84ef471bfb15b9a1c870bb06448c6270fbb9f598362e557ff1
+    taken: 2026-12-08T03:49:34Z

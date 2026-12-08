@@ -1,0 +1,9 @@
+plugin: 1
+id: com.yoke.session
+language: rust
+program: session
+manifest: plugin/com.yoke.session.yaml
+build:
+  in: plugin/
+  run: cargo build --release --target "$YOKE_RUST_TARGET" && cp "target/$YOKE_RUST_TARGET/release/session" "$YOKE_OUT/session"
+architectures: [x86_64, aarch64]

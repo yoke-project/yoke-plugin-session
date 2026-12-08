@@ -1,0 +1,78 @@
+manifest: 1
+id: com.yoke.session
+protocol: 1
+needs:
+  - display
+streams:
+  - id: session.status
+commands:
+  - id: session.lock
+  - id: session.unlock
+  - id: session.logout
+  - id: session.suspend
+  - id: session.hibernate
+  - id: session.hybrid-sleep
+  - id: session.suspend-then-hibernate
+  - id: session.reboot
+  - id: session.poweroff
+  - id: session.keep-awake.set
+queries:
+  - id: session.status
+occurrences:
+  - id: session.locked
+  - id: session.unlocked
+  - id: session.sleeping
+  - id: session.woke
+  - id: session.shutting-down
+capabilities:
+  - name: query.session.status.answer
+    governs:
+      query: session.status
+  - name: command.session.lock.accept
+    governs:
+      command: session.lock
+  - name: command.session.unlock.accept
+    governs:
+      command: session.unlock
+  - name: command.session.logout.accept
+    governs:
+      command: session.logout
+  - name: command.session.suspend.accept
+    governs:
+      command: session.suspend
+  - name: command.session.hibernate.accept
+    governs:
+      command: session.hibernate
+  - name: command.session.hybrid-sleep.accept
+    governs:
+      command: session.hybrid-sleep
+  - name: command.session.suspend-then-hibernate.accept
+    governs:
+      command: session.suspend-then-hibernate
+  - name: command.session.reboot.accept
+    governs:
+      command: session.reboot
+  - name: command.session.poweroff.accept
+    governs:
+      command: session.poweroff
+  - name: command.session.keep-awake.set.accept
+    governs:
+      command: session.keep-awake.set
+  - name: stream.session.status.publish
+    governs:
+      stream: session.status
+  - name: event.session.locked.report
+    governs:
+      occurrence: session.locked
+  - name: event.session.unlocked.report
+    governs:
+      occurrence: session.unlocked
+  - name: event.session.sleeping.report
+    governs:
+      occurrence: session.sleeping
+  - name: event.session.woke.report
+    governs:
+      occurrence: session.woke
+  - name: event.session.shutting-down.report
+    governs:
+      occurrence: session.shutting-down

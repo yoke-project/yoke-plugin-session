@@ -1,0 +1,53 @@
+import { Button, CheckBox, Palette } from "std-widgets.slint";
+
+export component MainWindow inherits Window {
+    title: "Session";
+    preferred-width: 640px;
+    preferred-height: 460px;
+
+    in property <string> attached_to;
+    in-out property <string> message: "Starting...";
+    in property <string> session;
+    in property <bool> locked;
+    in property <bool> keep_awake;
+    in property <string> locker;
+    in property <[string]> can;
+    in property <[string]> inhibitors;
+
+    callback act(string, string);
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 10px;
+
+        Text { text: root.message; font-size: 14px; font-weight: 700; wrap: word-wrap; }
+        Text { text: root.attached_to; font-size: 11px; color: Palette.foreground.with-alpha(0.6); wrap: word-wrap; }
+        Text { text: root.session; wrap: word-wrap; }
+        Text { text: (root.locked ? "Locked" : "Not locked") + " · " + root.locker; }
+
+        HorizontalLayout {
+            spacing: 6px;
+            Button { text: "Lock"; clicked => { root.act("session.lock", ""); } }
+            Button { text: "Unlock"; clicked => { root.act("session.unlock", ""); } }
+            Button { text: "Suspend"; clicked => { root.act("session.suspend", ""); } }
+            Button { text: "Hibernate"; clicked => { root.act("session.hibernate", ""); } }
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            Button { text: "Log out"; clicked => { root.act("session.logout", ""); } }
+            Button { text: "Reboot"; clicked => { root.act("session.reboot", ""); } }
+            Button { text: "Power off"; clicked => { root.act("session.poweroff", ""); } }
+            CheckBox {
+                text: "Keep awake";
+                checked: root.keep_awake;
+                toggled => { root.act("session.keep-awake.set", self.checked ? "{\"on\":true,\"why\":\"kept awake from the panel\"}" : "{\"on\":false}"); }
+            }
+        }
+
+        Text { text: "What logind allows"; font-weight: 700; }
+        for line in root.can: Text { text: line; font-size: 12px; }
+        Text { text: "Holding the host back"; font-weight: 700; }
+        for line in root.inhibitors: Text { text: line; font-size: 12px; wrap: word-wrap; }
+        Rectangle { vertical-stretch: 1; }
+    }
+}
