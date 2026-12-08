@@ -25,6 +25,12 @@ trap 'kill "${running:-0}" 2>/dev/null; rm -rf "$work"' EXIT
 mkdir -p "$work/bin" "$work/r" "$work/state" "$work/config/yoke"
 export GOBIN="$work/bin" PATH="$work/bin:$PATH" XDG_RUNTIME_DIR="$work/r" XDG_STATE_HOME="$work/state" XDG_CONFIG_HOME="$work/config"
 printf 'install_root: %s\n' "$work/apps" > "$work/config/yoke/manager.conf"
+# The Core starts a unit that needs a display only where a display's socket exists, and a runner has no
+# compositor: a Wayland socket no compositor listens on is one, and the Plugin, failing to speak to it,
+# answers with none and says why. The display the watch is started under, if any, is not the runner's.
+unset WAYLAND_DISPLAY DISPLAY
+python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$work/r/wayland-0" \
+  || finish "FAIL  $CASE — no stand-in for a display can be made"
 
 release="$(go list -m -f '{{.Version}}' github.com/yoke-project/yoke@latest)" || finish "FAIL  $CASE — the newest release of yoke cannot be read"
 echo "watch: yoke $release"
