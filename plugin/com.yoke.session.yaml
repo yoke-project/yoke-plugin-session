@@ -16,6 +16,7 @@ commands:
   - id: session.reboot
   - id: session.poweroff
   - id: session.keep-awake.set
+  - id: session.locker.set
 queries:
   - id: session.status
 occurrences:
@@ -58,6 +59,9 @@ capabilities:
   - name: command.session.keep-awake.set.accept
     governs:
       command: session.keep-awake.set
+  - name: command.session.locker.set.accept
+    governs:
+      command: session.locker.set
   - name: stream.session.status.publish
     governs:
       stream: session.status

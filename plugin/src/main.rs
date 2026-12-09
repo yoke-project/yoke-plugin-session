@@ -1,10 +1,11 @@
 //! session: the account's session and the host's power actions as a Yoke Plugin unit.
 //!
-//!   session [--locker <program>] [--lock-before-sleep]
+//!   session [--locker <program> | --client-locker] [--lock-before-sleep]
 //!
 //! `--locker` names the program run at every lock (hyprlock, swaylock): the Plugin is then the one that
 //! listens to logind's lock. `--lock-before-sleep` has the host wait, before it sleeps, for the locker to be
-//! up, so that it wakes locked.
+//! up, so that it wakes locked. `--client-locker` has a client of the Plugin, a shell, draw the lock: the
+//! status asks for it, and the client says when it is up and when it was let go.
 
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -19,6 +20,8 @@ use yoke_sdk::plugin::{start, Event};
 const SETTLE: Duration = Duration::from_millis(150);
 /// How long the host waits, before it sleeps, for the locker to draw.
 const LOCKER_UP: Duration = Duration::from_millis(1200);
+/// How long the host waits, before it sleeps, for a client locker to say its lock is up.
+const CLIENT_UP: Duration = Duration::from_millis(2500);
 
 fn options() -> Options {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -32,6 +35,7 @@ fn options() -> Options {
                 }
             }
             "--lock-before-sleep" => o.lock_before_sleep = true,
+            "--client-locker" => o.client_locker = true,
             other => eprintln!("session: {other} is not an argument it takes"),
         }
     }
@@ -99,6 +103,7 @@ async fn main() {
     let locker = p.options.locker.first().cloned();
     let (grade, line) = match (&state.session, &locker) {
         (None, _) => (50, "logind names no graphical session of this account".to_string()),
+        (Some(s), _) if p.options.client_locker => (0, format!("session {} of {}, locked by a client", s.id, s.user)),
         (Some(s), Some(l)) => (0, format!("session {} of {}, locked by {l}", s.id, s.user)),
         (Some(s), None) => (0, format!("session {} of {}, no locker of its own", s.id, s.user)),
     };
@@ -132,6 +137,26 @@ async fn main() {
                 }
             },
             signal = signals.recv() => match signal {
+                Ok(Signal::Lock) if p.options.client_locker => {
+                    p.want_lock();
+                    let _ = p.refresh(unit.as_ref()).await;
+                }
+                Ok(Signal::Unlock) if p.options.client_locker => {
+                    p.unwant_lock();
+                    let _ = p.refresh(unit.as_ref()).await;
+                }
+                Ok(Signal::Sleep(true)) if p.options.client_locker => {
+                    if p.options.lock_before_sleep && !p.client_locked() {
+                        let up = p.client_up.notified();
+                        tokio::pin!(up);
+                        up.as_mut().enable();
+                        p.want_lock();
+                        let _ = p.refresh(unit.as_ref()).await;
+                        let _ = tokio::time::timeout(CLIENT_UP, up).await;
+                    }
+                    let _ = p.on_signal(unit.as_ref(), &Signal::Sleep(true)).await;
+                    p.release_sleep();
+                }
                 Ok(Signal::Lock) => {
                     if p.locker_wanted() && run_locker(&p, ended_tx.clone()) {
                         let _ = logind.act(Act::LockedHint(true)).await;

@@ -12,7 +12,10 @@
 //!   signal nobody hears. Given `--locker <program>`, this Plugin is the one that listens: at every lock it
 //!   runs the program (hyprlock, swaylock), and the session is locked while the program runs; logind's
 //!   `Unlock` is passed on to it as SIGUSR1, as those lockers take it. With `--lock-before-sleep` the host
-//!   waits, before it sleeps, for the locker to be up, so that it wakes locked.
+//!   waits, before it sleeps, for the locker to be up, so that it wakes locked. With `--client-locker` the
+//!   locker is a client of the Plugin, a shell that draws the lock itself: the status says `lock_wanted`
+//!   from logind's `Lock` until the session is unlocked, and the client says with `session.locker.set`
+//!   when its lock is up and when a person unlocked it.
 //! - **Occurrences** say what a person or a log wants to know happened: `session.locked`,
 //!   `session.unlocked`, `session.sleeping`, `session.woke`, `session.shutting-down`, each with its facts
 //!   as JSON in its detail.
@@ -45,7 +48,8 @@ pub const SUSPEND_THEN_HIBERNATE: &str = "session.suspend-then-hibernate";
 pub const REBOOT: &str = "session.reboot";
 pub const POWEROFF: &str = "session.poweroff";
 pub const KEEP_AWAKE: &str = "session.keep-awake.set";
-pub const COMMANDS: [&str; 10] = [LOCK, UNLOCK, LOGOUT, SUSPEND, HIBERNATE, HYBRID_SLEEP, SUSPEND_THEN_HIBERNATE, REBOOT, POWEROFF, KEEP_AWAKE];
+pub const LOCKER_SET: &str = "session.locker.set";
+pub const COMMANDS: [&str; 11] = [LOCK, UNLOCK, LOGOUT, SUSPEND, HIBERNATE, HYBRID_SLEEP, SUSPEND_THEN_HIBERNATE, REBOOT, POWEROFF, KEEP_AWAKE, LOCKER_SET];
 
 pub const STREAMS: [&str; 1] = [STATUS];
 
@@ -135,6 +139,13 @@ pub struct RebootInput {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct LockerInput {
+    /// The client's lock is up (true), or a person unlocked it (false).
+    pub locked: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct KeepAwakeInput {
     pub on: bool,
     /// What a person reading the inhibitors sees: why the host stays awake.
@@ -151,6 +162,8 @@ fn now_ms() -> u64 {
 pub struct Options {
     pub locker: Vec<String>,
     pub lock_before_sleep: bool,
+    /// A client of the Plugin draws the lock, asked through the status.
+    pub client_locker: bool,
 }
 
 pub trait Acts {
@@ -207,9 +220,15 @@ pub struct SessionPlugin {
     /// The locker's process while it runs; zero while none does.
     pub locker_pid: AtomicU32,
     preparing: Mutex<Option<&'static str>>,
+    /// With a client locker: logind asked for a lock, and nobody unlocked since.
+    lock_wanted: AtomicBool,
+    /// With a client locker: the client said its lock is up.
+    client_locked: AtomicBool,
+    /// Told when the client's lock comes up, for a sleep waiting on it.
+    pub client_up: tokio::sync::Notify,
 }
 
-fn body(state: &State, keep_awake: Option<&str>, locker_running: bool, locker: Option<&str>, preparing: Option<&str>) -> Value {
+fn body(state: &State, keep_awake: Option<&str>, locker_running: bool, locker: Option<&str>, preparing: Option<&str>, lock_wanted: bool) -> Value {
     let session = state.session.as_ref().map(|s| {
         json!({
             "id": s.id, "user": s.user, "type": s.kind, "class": s.class, "desktop": s.desktop, "seat": s.seat,
@@ -229,6 +248,7 @@ fn body(state: &State, keep_awake: Option<&str>, locker_running: bool, locker: O
         "keep_awake_why": keep_awake,
         "locker": locker,
         "preparing": preparing,
+        "lock_wanted": lock_wanted,
     })
 }
 
@@ -243,10 +263,16 @@ impl SessionPlugin {
             sleep_delay: Mutex::new(None),
             locker_pid: AtomicU32::new(0),
             preparing: Mutex::new(None),
+            lock_wanted: AtomicBool::new(false),
+            client_locked: AtomicBool::new(false),
+            client_up: tokio::sync::Notify::new(),
         })
     }
 
     fn locker_name(&self) -> Option<String> {
+        if self.options.client_locker {
+            return Some("client".into());
+        }
         self.options.locker.first().map(|p| p.rsplit('/').next().unwrap_or(p).to_string())
     }
 
@@ -256,7 +282,7 @@ impl SessionPlugin {
 
     /// Takes the delay before sleep, where the locker is to be up before the host sleeps.
     pub async fn hold_sleep(&self) {
-        if self.options.locker.is_empty() || !self.options.lock_before_sleep {
+        if (self.options.locker.is_empty() && !self.options.client_locker) || !self.options.lock_before_sleep {
             return;
         }
         if self.sleep_delay.lock().unwrap().is_some() {
@@ -265,6 +291,21 @@ impl SessionPlugin {
         if let Ok(fd) = self.logind.inhibit("sleep", "the screen is locked before the host sleeps", "delay").await {
             *self.sleep_delay.lock().unwrap() = Some(fd);
         }
+    }
+
+    /// With a client locker, logind's `Lock` (or a sleep coming): the client is asked for its lock. False
+    /// when it holds one already.
+    pub fn want_lock(&self) -> bool {
+        self.options.client_locker && !self.lock_wanted.swap(true, Ordering::Relaxed) && !self.client_locked.load(Ordering::Relaxed)
+    }
+
+    /// With a client locker, logind's `Unlock`: the client is told to let go of its lock.
+    pub fn unwant_lock(&self) {
+        self.lock_wanted.store(false, Ordering::Relaxed);
+    }
+
+    pub fn client_locked(&self) -> bool {
+        self.client_locked.load(Ordering::Relaxed)
     }
 
     /// Lets the host sleep.
@@ -279,7 +320,8 @@ impl SessionPlugin {
         let state = self.logind.read().await;
         let why = self.keep_awake.lock().unwrap().as_ref().map(|(_, w)| w.clone());
         let preparing = *self.preparing.lock().unwrap();
-        let next = body(&state, why.as_deref(), self.locker_pid.load(Ordering::Relaxed) != 0, self.locker_name().as_deref(), preparing);
+        let running = self.locker_pid.load(Ordering::Relaxed) != 0 || self.client_locked.load(Ordering::Relaxed);
+        let next = body(&state, why.as_deref(), running, self.locker_name().as_deref(), preparing, self.lock_wanted.load(Ordering::Relaxed));
         let changed = {
             let mut s = self.status.lock().unwrap();
             if s.body == next {
@@ -410,6 +452,20 @@ impl SessionPlugin {
                 }
                 self.logind.act(Act::Reboot).await?;
                 Ok(if i.firmware { "the host reboots to its firmware's setup".into() } else { "the host reboots".into() })
+            }
+            LOCKER_SET => {
+                let i: LockerInput = input(command, payload)?;
+                if !self.options.client_locker {
+                    return Err(Error::Unsupported("this Plugin locks with a program of its own, not with a client: it runs without --client-locker".into()));
+                }
+                self.client_locked.store(i.locked, Ordering::Relaxed);
+                self.lock_wanted.store(i.locked, Ordering::Relaxed);
+                self.logind.act(Act::LockedHint(i.locked)).await?;
+                if i.locked {
+                    self.client_up.notify_waiters();
+                }
+                let _ = self.refresh(u).await;
+                Ok(if i.locked { "the client's lock is up".into() } else { "the client's lock was let go".into() })
             }
             KEEP_AWAKE => {
                 let i: KeepAwakeInput = input(command, payload)?;

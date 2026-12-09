@@ -9,7 +9,7 @@ the Plugin runs under the Core, in no session of its own.
 | --- | --- |
 | questions | `session.status` |
 | streams | `session.status`: the same record, at every change |
-| commands | `session.lock`, `session.unlock`, `session.logout`, `session.suspend`, `session.hibernate`, `session.hybrid-sleep`, `session.suspend-then-hibernate`, `session.reboot` `{firmware?}`, `session.poweroff`, `session.keep-awake.set` `{on, why?}` |
+| commands | `session.lock`, `session.unlock`, `session.logout`, `session.suspend`, `session.hibernate`, `session.hybrid-sleep`, `session.suspend-then-hibernate`, `session.reboot` `{firmware?}`, `session.poweroff`, `session.keep-awake.set` `{on, why?}`, `session.locker.set` `{locked}` |
 | occurrences | `session.locked`, `session.unlocked`, `session.sleeping`, `session.woke`, `session.shutting-down` |
 | needs | `display`: the locker it runs draws on the session's display |
 
@@ -23,7 +23,8 @@ the present, and drops what the stream brings at or below the sequence it was an
 `idle`, `idle_since`, `since`), whether it is `locked`, what logind lets the account do (`can`: by action,
 `yes`, `challenge`, `no` or `na`), the `inhibitors` holding the host back (`what`, `who`, `why`, `mode`,
 `uid`, `pid`), whether the Plugin keeps the host awake (`keep_awake`, `keep_awake_why`), its `locker`, and
-whether the host is `preparing` to sleep or shut down. logind's changes are followed as it signals them:
+whether the host is `preparing` to sleep or shut down, and, with a client locker, whether a lock is
+`lock_wanted`. logind's changes are followed as it signals them:
 at rest nothing is read on a clock.
 
 ## The commands
@@ -46,6 +47,16 @@ Plugin holds a `sleep` inhibitor in `delay` mode and, when the host is about to 
 and lets go a moment later, so that the host wakes locked.
 
     args: ["--locker", "hyprlock", "--lock-before-sleep"]
+
+With `--client-locker` instead, the locker is a client of the Plugin, a shell that draws the lock itself
+(with `ext-session-lock`) and asks for the password. At logind's `Lock` the status says `lock_wanted: true`,
+and the client locks; it says `session.locker.set` `{locked: true}` once its lock is up, which sets
+logind's locked hint, and `{locked: false}` when a person unlocked it. logind's `Unlock` turns
+`lock_wanted` back to false, for the client to let go. With `--lock-before-sleep` the host waits, before it
+sleeps, up to 2.5 s for the client to say its lock is up. Without `--client-locker`, `session.locker.set` is
+failed as `unsupported`.
+
+    args: ["--client-locker", "--lock-before-sleep"]
 
 Take it into an application with `yoke-compose add plugin https://github.com/yoke-project/yoke-plugin-session@<tag>`.
 Build it with `yoke-compose build`, and try it from `try/`.

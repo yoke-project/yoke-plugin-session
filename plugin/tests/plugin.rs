@@ -110,7 +110,7 @@ const ALL: [(&str, &str); 7] = [
 #[tokio::test]
 async fn the_status_states_the_session_what_it_may_do_and_what_holds_the_host() {
     let fake = Fake::new(&ALL);
-    let p = SessionPlugin::new(fake.clone(), Options { locker: vec!["/usr/bin/hyprlock".into()], lock_before_sleep: true });
+    let p = SessionPlugin::new(fake.clone(), Options { locker: vec!["/usr/bin/hyprlock".into()], lock_before_sleep: true, ..Default::default() });
     let core = Core::default();
     handle(&core, &question(STATUS), &p).await.unwrap();
     let said = core.take();
@@ -195,7 +195,7 @@ async fn a_lock_says_who_locks_and_the_lock_changing_is_reported() {
 #[tokio::test]
 async fn sleep_and_shutdown_are_reported_and_the_delay_taken_again_on_waking() {
     let fake = Fake::new(&ALL);
-    let p = SessionPlugin::new(fake.clone(), Options { locker: vec!["hyprlock".into()], lock_before_sleep: true });
+    let p = SessionPlugin::new(fake.clone(), Options { locker: vec!["hyprlock".into()], lock_before_sleep: true, ..Default::default() });
     let core = Core::default();
     p.hold_sleep().await;
     assert_eq!(fake.inhibited.lock().unwrap().len(), 1);
@@ -218,4 +218,38 @@ fn the_manifest_needs_the_display_for_the_locker() {
     for c in ["command.session.suspend.accept", "event.session.locked.report", "stream.session.status.publish"] {
         assert!(m.contains(c), "{m}");
     }
+}
+
+#[tokio::test]
+async fn a_client_locker_is_asked_through_the_status_and_says_when_it_is_up() {
+    let fake = Fake::new(&ALL);
+    let p = SessionPlugin::new(fake.clone(), Options { client_locker: true, lock_before_sleep: true, ..Default::default() });
+    let core = Core::default();
+    p.activated(&core, STATUS).await.unwrap();
+    core.take();
+    assert!(p.want_lock());
+    p.refresh(&core).await.unwrap();
+    let said = core.take();
+    assert!(said.iter().any(|s| s.contains("\"lock_wanted\":true") && s.contains("\"locker\":\"client\"")), "{said:?}");
+    let ok = handle(&core, &command(LOCKER_SET, json!({ "locked": true })), &p).await;
+    assert!(ok.is_ok());
+    let said = core.take();
+    assert!(said.iter().any(|s| s.starts_with("report session.locked")), "{said:?}");
+    assert!(said.iter().any(|s| s == "ack Done the client's lock is up"), "{said:?}");
+    assert!(fake.acts.lock().unwrap().iter().any(|a| a == "LockedHint(true)"));
+    // Locked already: logind's lock asks nothing more.
+    assert!(!p.want_lock());
+    handle(&core, &command(LOCKER_SET, json!({ "locked": false })), &p).await.unwrap();
+    let said = core.take();
+    assert!(said.iter().any(|s| s.starts_with("report session.unlocked")), "{said:?}");
+    assert!(said.iter().any(|s| s.contains("\"lock_wanted\":false")), "{said:?}");
+}
+
+#[tokio::test]
+async fn without_a_client_locker_the_client_cannot_say_it_locked() {
+    let fake = Fake::new(&ALL);
+    let p = SessionPlugin::new(fake.clone(), Options::default());
+    let core = Core::default();
+    handle(&core, &command(LOCKER_SET, json!({ "locked": true })), &p).await.unwrap();
+    assert!(core.take()[0].starts_with("ack Failed unsupported"));
 }
